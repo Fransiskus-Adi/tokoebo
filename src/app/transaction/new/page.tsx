@@ -11,7 +11,7 @@ import { readTransactionDraft } from "../form-data";
 
 export const dynamic = "force-dynamic";
 
-async function createTransactionAction(id: string, formData: FormData) {
+async function createTransactionAction(submissionId: string, formData: FormData) {
   const token = (await cookies()).get(AUTH_COOKIE_NAME)?.value;
   if (!token || !verifyAuthToken(token)) redirect("/login?next=/transaction/new");
 
@@ -33,7 +33,7 @@ async function createTransactionAction(id: string, formData: FormData) {
   }
   const initialPaymentInCents = paymentMode === "full" ? totalInCents : (deposit ?? 0);
   await createTransaction({
-    id,
+    submissionId,
     customerName: draft.customerName,
     dueDate: draft.dueDate,
     scheduledSendDate: draft.scheduledSendDate,
@@ -47,11 +47,11 @@ async function createTransactionAction(id: string, formData: FormData) {
 
 export default async function NewTransactionPage() {
   const products = await listProducts();
-  const id = `TRX-${randomUUID()}`;
+  const submissionId = randomUUID();
 
   async function submit(_: string | null, formData: FormData) {
     "use server";
-    return createTransactionAction(id, formData);
+    return createTransactionAction(submissionId, formData);
   }
 
   return (

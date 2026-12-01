@@ -1,5 +1,6 @@
 import { db } from "@/lib/db";
 import {
+  buildId,
   ensureSchema,
   type CreateTransactionInput,
   type TransactionPricing,
@@ -64,32 +65,48 @@ export async function findAllTransactionsWithPayments() {
 
 export async function insertTransaction(input: CreateTransactionInput) {
   await ensureSchema();
-  await db.query(
-    `
-      with sale as (
-        insert into transactions (
-          id, customer_name, item_name, item_details, amount, delivery_fee, due_date, scheduled_send_date, payment_status
+  const itemDetails = JSON.stringify(input.itemDetails);
+  for (let attempt = 0; attempt < 10; attempt++) {
+    const id = buildId("TRX");
+    const result = await db.query<{ id: string }>(
+      `
+        with sale as (
+          insert into transactions (
+            id, customer_name, item_name, item_details, amount, delivery_fee, due_date, scheduled_send_date,
+            submission_id, payment_status
+          )
+          values ($1, $2, $3, $4::jsonb, $5, $6, $7, $8, $9, 'Unpaid')
+          on conflict do nothing
+          returning id
+        ), initial_payment as (
+          insert into transaction_payments (transaction_id, id, amount)
+          select id, 'initial', $10::numeric from sale where $10::numeric > 0
         )
-        values ($1, $2, $3, $4::jsonb, $5, $6, $7, $8, 'Unpaid')
-        on conflict (id) do nothing
-        returning id
-      )
-      insert into transaction_payments (transaction_id, id, amount)
-      select id, 'initial', $9::numeric from sale where $9::numeric > 0
-    `,
-    [
-      input.id,
-      input.customerName,
-      input.itemName,
-      JSON.stringify(input.itemDetails),
-      input.amount,
-      input.deliveryFee,
-      input.dueDate,
-      input.scheduledSendDate,
-      input.initialPayment,
-    ],
-  );
-  return input.id;
+        select id from sale
+      `,
+      [
+        id,
+        input.customerName,
+        input.itemName,
+        itemDetails,
+        input.amount,
+        input.deliveryFee,
+        input.dueDate,
+        input.scheduledSendDate,
+        input.submissionId,
+        input.initialPayment,
+      ],
+    );
+    if (result.rows[0]) return result.rows[0].id;
+
+    // A separate query can see a duplicate submission that committed during the insert.
+    const existing = await db.query<{ id: string }>(
+      "select id from transactions where submission_id = $1",
+      [input.submissionId],
+    );
+    if (existing.rows[0]) return existing.rows[0].id;
+  }
+  throw new Error("Could not allocate a transaction number.");
 }
 
 export async function removeTransactionById(id: string) {

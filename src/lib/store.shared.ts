@@ -34,7 +34,7 @@ export type TransactionPayment = {
 export type TransactionWithPayments = TransactionRow & { payments: TransactionPayment[] };
 
 export type CreateTransactionInput = {
-  id: string;
+  submissionId: string;
   customerName: string;
   itemName: string;
   itemDetails: TransactionRow["item_details"];
@@ -126,6 +126,8 @@ function initializeSchema() {
     alter table transactions add column if not exists edit_version integer not null default 0;
     alter table transactions add column if not exists scheduled_send_date date;
     alter table transactions add column if not exists dispatched_at timestamptz;
+    alter table transactions add column if not exists submission_id uuid;
+    create unique index if not exists transactions_submission_id_idx on transactions (submission_id);
 
     update transactions
     set delivery_status = coalesce(delivery_status, 'Pending')
@@ -201,7 +203,7 @@ function initializeSchema() {
   `);
 }
 
-export function buildId(prefix: "PRD" | "CAT") {
+export function buildId(prefix: "PRD" | "CAT" | "TRX") {
   const token = Math.floor(100000 + Math.random() * 900000);
   return `${prefix}-${token}`;
 }
