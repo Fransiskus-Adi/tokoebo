@@ -1,50 +1,47 @@
+import type { CreateTransactionInput } from "@/lib/store.shared";
+import type { TransactionDraft } from "@/lib/transaction-draft";
 import {
   createTransactionService,
   deleteTransactionByIdService,
+  editTransactionService,
   getTransactionByIdService,
   listTransactionsService,
-  updateTransactionDeliveryStatusByIdService,
-  updateTransactionStatusByIdService,
+  listTransactionsWithPaymentsService,
+  recordTransactionPaymentService,
+  advanceTransactionDeliveryService,
 } from "@/modules/transaction/service";
 
 export async function listTransactions() {
   return listTransactionsService();
 }
 
+export async function listTransactionsWithPayments() {
+  return listTransactionsWithPaymentsService();
+}
+
 export async function getTransactionById(id: string) {
   return getTransactionByIdService(id);
 }
 
-export async function createTransaction(input: {
-  customerName: string;
-  itemName: string;
-  itemDetails: Array<{
-    product_id: string;
-    product_name: string;
-    quantity: number;
-    unit_price: number;
-    subtotal: number;
-  }>;
-  amount: number;
-  deliveryFee: number;
-  paymentStatus: "Paid" | "Unpaid";
-  deliveryStatus: "Pending" | "Delivered";
-  dueDate: string | null;
-}) {
+export async function createTransaction(input: CreateTransactionInput) {
   return createTransactionService(input);
+}
+
+export async function editTransaction(id: string, version: number, draft: TransactionDraft) {
+  return editTransactionService(id, version, draft);
 }
 
 export async function deleteTransactionById(id: string) {
   return deleteTransactionByIdService(id);
 }
 
-export async function updateTransactionStatusById(id: string, paymentStatus: "Paid" | "Unpaid") {
-  return updateTransactionStatusByIdService(id, paymentStatus);
+export async function recordTransactionPayment(id: string, paymentId: string, amount: number) {
+  return recordTransactionPaymentService(id, paymentId, amount);
 }
 
-export async function updateTransactionDeliveryStatusById(
+export async function advanceTransactionDelivery(
   id: string,
-  deliveryStatus: "Pending" | "Delivered",
+  nextStatus: "Sent" | "Delivered",
 ) {
-  return updateTransactionDeliveryStatusByIdService(id, deliveryStatus);
+  return advanceTransactionDeliveryService(id, nextStatus);
 }

@@ -3,10 +3,11 @@ export type { CategoryRow, ProductRow, TransactionRow } from "@/lib/store.shared
 export {
   createTransaction,
   deleteTransactionById,
+  editTransaction,
   getTransactionById,
   listTransactions,
-  updateTransactionDeliveryStatusById,
-  updateTransactionStatusById,
+  advanceTransactionDelivery,
+  recordTransactionPayment,
 } from "@/modules/transaction/controller";
 
 export {

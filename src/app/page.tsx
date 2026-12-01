@@ -10,14 +10,11 @@ import {
   Truck,
 } from "lucide-react";
 import { listProducts, listTransactions } from "@/lib/store";
+import { TransactionReminders } from "@/components/transaction-reminders";
+import { transactionCurrency as currency } from "@/lib/transaction-money";
+import { getTransactionReminders } from "@/lib/transaction-reminders";
 
 export const dynamic = "force-dynamic";
-
-const currency = new Intl.NumberFormat("id-ID", {
-  style: "currency",
-  currency: "IDR",
-  maximumFractionDigits: 0,
-});
 
 const compactCurrency = new Intl.NumberFormat("id-ID", {
   style: "currency",
@@ -99,13 +96,15 @@ function MetricCard({
 
 export default async function Home() {
   const [transactions, products] = await Promise.all([listTransactions(), listProducts()]);
+  const reminders = getTransactionReminders(transactions);
 
   const paidTransactions = transactions.filter((item) => item.payment_status === "Paid");
-  const unpaidTransactions = transactions.filter((item) => item.payment_status === "Unpaid");
-  const paidRevenue = paidTransactions.reduce((sum, item) => sum + Number(item.amount), 0);
-  const unpaidValue = unpaidTransactions.reduce((sum, item) => sum + Number(item.amount), 0);
+  const unpaidTransactions = transactions.filter((item) => item.payment_status !== "Paid");
+  const amountReceived = transactions.reduce((sum, item) => sum + Math.round(Number(item.amount_paid) * 100), 0) / 100;
+  const unpaidValue = unpaidTransactions.reduce((sum, item) => sum + Math.round(Number(item.balance_due) * 100), 0) / 100;
   const paidRate = transactions.length > 0 ? (paidTransactions.length / transactions.length) * 100 : 0;
   const deliveredCount = transactions.filter((item) => item.delivery_status === "Delivered").length;
+  const sentCount = transactions.filter((item) => item.delivery_status === "Sent").length;
   const deliveryRate = transactions.length > 0 ? (deliveredCount / transactions.length) * 100 : 0;
   const uniqueCustomers = new Set(
     transactions.map((item) => item.customer_name.trim().toLocaleLowerCase("id-ID")).filter(Boolean),
@@ -163,18 +162,22 @@ export default async function Home() {
       </header>
 
       <section aria-label="Ringkasan utama" className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-        <MetricCard icon={Banknote} label="Omzet lunas" value={currency.format(paidRevenue)} detail={`${paidTransactions.length} transaksi sudah dibayar`} />
+        <MetricCard icon={Banknote} label="Pembayaran diterima" value={currency.format(amountReceived)} detail={`${paidTransactions.length} transaksi lunas`} />
         <MetricCard icon={ReceiptText} label="Total transaksi" value={transactions.length.toLocaleString("id-ID")} detail={`${uniqueCustomers.toLocaleString("id-ID")} pelanggan unik`} />
         <MetricCard icon={CircleDollarSign} label="Tagihan tertunda" value={currency.format(unpaidValue)} detail={`${unpaidTransactions.length} transaksi belum lunas`} />
         <MetricCard icon={PackageSearch} label="Stok menipis" value={lowStockItems.length.toLocaleString("id-ID")} detail="Produk dengan stok di bawah 5" />
       </section>
+
+      <div className="mt-4">
+        <TransactionReminders reminders={reminders} />
+      </div>
 
       <section className="mt-4 grid gap-4 xl:grid-cols-[minmax(0,1.8fr)_minmax(280px,0.8fr)]">
         <article className={`${glassCard} min-h-[390px] p-5 sm:p-6`}>
           <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
             <div>
               <p className="text-sm text-slate-500">Omzet transaksi lunas</p>
-              <h2 className="mt-1 text-xl font-semibold text-slate-950">Penjualan 6 bulan terakhir</h2>
+              <h2 className="mt-1 text-xl font-semibold text-slate-950">Penjualan lunas 6 bulan terakhir</h2>
             </div>
             <span className="w-fit rounded-full border border-violet-200/70 bg-violet-100/70 px-3 py-1 text-xs font-semibold text-violet-700">Zona waktu Jakarta</span>
           </div>
@@ -246,7 +249,7 @@ export default async function Home() {
                     <p className="mt-0.5 text-xs text-slate-500">{dateLabel.format(new Date(transaction.created_at))}</p>
                   </div>
                   <span className={transaction.payment_status === "Paid" ? "w-fit rounded-full bg-emerald-100/80 px-2.5 py-1 text-xs font-semibold text-emerald-700" : "w-fit rounded-full bg-amber-100/80 px-2.5 py-1 text-xs font-semibold text-amber-700"}>
-                    {transaction.payment_status === "Paid" ? "Lunas" : "Belum lunas"}
+                    {transaction.payment_status === "Paid" ? "Lunas" : transaction.payment_status === "Partially paid" ? "Dibayar sebagian" : "Belum dibayar"}
                   </span>
                   <span className="text-sm font-semibold text-slate-800">{currency.format(transaction.amount)}</span>
                 </Link>
@@ -264,12 +267,13 @@ export default async function Home() {
               </div>
               <Truck aria-hidden="true" className="size-5 text-violet-700" />
             </div>
-            <div className="mt-5 h-3 overflow-hidden rounded-full bg-white/75" role="img" aria-label={`${deliveryRate.toFixed(1)}% transaksi sudah dikirim`}>
+            <div className="mt-5 h-3 overflow-hidden rounded-full bg-white/75" role="img" aria-label={`${deliveryRate.toFixed(1)}% pesanan sudah sampai`}>
               <div className="h-full rounded-full bg-[linear-gradient(90deg,#755ccf,#aa95ec)]" style={{ width: `${deliveryRate}%` }} />
             </div>
             <div className="mt-3 flex justify-between text-xs text-slate-500">
-              <span>{deliveredCount} terkirim</span>
-              <span>{transactions.length - deliveredCount} pending</span>
+              <span>{deliveredCount} sudah sampai</span>
+              <span>{sentCount} dalam pengiriman</span>
+              <span>{transactions.length - deliveredCount - sentCount} belum dikirim</span>
             </div>
           </article>
 

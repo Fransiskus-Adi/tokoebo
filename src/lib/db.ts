@@ -1,4 +1,4 @@
-import { Pool, type QueryResult, type QueryResultRow } from "pg";
+import { Pool, type PoolClient, type QueryResult, type QueryResultRow } from "pg";
 
 const CONNECTION_ERROR_CODES = new Set([
   "EAI_AGAIN",
@@ -111,29 +111,51 @@ if (process.env.NODE_ENV !== "production") {
   globalForDb.dbState = state;
 }
 
+async function withActivePool<Result>(operation: (pool: Pool) => Promise<Result>): Promise<Result> {
+  const queriedPool = state.activePool;
+
+  try {
+    return await operation(queriedPool);
+  } catch (error) {
+    if (!isConnectionError(error)) throw error;
+
+    if (queriedPool !== state.activePool) {
+      return operation(state.activePool);
+    }
+
+    if (!state.canFallback || !state.fallbackPool) throw error;
+
+    state.canFallback = false;
+    state.activePool = state.fallbackPool;
+    return operation(state.activePool);
+  }
+}
+
 export const db = {
-  async query<Row extends QueryResultRow = QueryResultRow>(
+  query<Row extends QueryResultRow = QueryResultRow>(
     text: string,
     values?: unknown[],
   ): Promise<QueryResult<Row>> {
-    const queriedPool = state.activePool;
+    return withActivePool((pool) => pool.query<Row>(text, values));
+  },
 
+  async transaction<Result>(operation: (client: PoolClient) => Promise<Result>) {
+    const client = await withActivePool((pool) => pool.connect());
+    let discardClient = false;
     try {
-      return await queriedPool.query<Row>(text, values);
+      await client.query("begin isolation level read committed");
+      const result = await operation(client);
+      await client.query("commit");
+      return result;
     } catch (error) {
-      if (!isConnectionError(error)) {
-        throw error;
+      try {
+        await client.query("rollback");
+      } catch {
+        discardClient = true;
       }
-
-      if (queriedPool !== state.activePool) {
-        return state.activePool.query<Row>(text, values);
-      }
-
-      if (!state.canFallback || !state.fallbackPool) throw error;
-
-      state.canFallback = false;
-      state.activePool = state.fallbackPool;
-      return state.activePool.query<Row>(text, values);
+      throw error;
+    } finally {
+      client.release(discardClient);
     }
   },
 };

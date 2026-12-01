@@ -6,26 +6,23 @@ self.addEventListener('activate', (event) => {
   event.waitUntil(self.clients.claim());
 });
 
-self.addEventListener('fetch', () => {
-  // Placeholder for future offline strategies.
-});
-
 self.addEventListener('push', (event) => {
   if (!event.data) return;
 
-  const data = event.data.json();
-  const title = data.title || 'Eboo Bakery';
-  const options = {
-    body: data.body || '',
-    icon: data.icon || '/favicon.ico',
-    badge: data.badge || '/favicon.ico',
-    data: data.data || {},
-  };
-
-  event.waitUntil(self.registration.showNotification(title, options));
+  try {
+    const data = event.data.json();
+    if (typeof data?.title !== 'string' || typeof data.body !== 'string') return;
+    event.waitUntil(self.registration.showNotification(data.title, {
+      body: data.body,
+      icon: '/icon-192x192.png',
+      tag: 'transaction-reminders',
+    }));
+  } catch {
+    // Ignore invalid push payloads.
+  }
 });
 
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
-  event.waitUntil(self.clients.openWindow('/'));
+  event.waitUntil(self.clients.openWindow('/#reminders'));
 });

@@ -1,6 +1,9 @@
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
-import { AUTH_COOKIE_NAME, decodeTokenPayload } from "@/lib/auth";
+import { DeviceReminders } from "@/components/device-reminders";
+import { AUTH_COOKIE_NAME, verifyAuthToken } from "@/lib/auth";
+import { getPushConfig } from "@/lib/push-reminders";
+import { getPushDevicePreferences, PUSH_DEVICE_COOKIE } from "@/lib/push-subscriptions";
 import { getProfile, savePaymentInfo, changePassword } from "@/modules/profile/controller";
 
 export const dynamic = "force-dynamic";
@@ -9,20 +12,22 @@ type ProfilePageProps = {
   searchParams: Promise<{ saved?: string }>;
 };
 
-async function getCurrentUsername(): Promise<string | null> {
-  const cookieStore = await cookies();
+function getCurrentUsername(cookieStore: Awaited<ReturnType<typeof cookies>>): string | null {
   const token = cookieStore.get(AUTH_COOKIE_NAME)?.value;
-  if (!token) return null;
-  const payload = decodeTokenPayload(token);
-  return typeof payload?.sub === "string" ? payload.sub : null;
+  return token ? verifyAuthToken(token)?.sub ?? null : null;
 }
 
 export default async function ProfilePage({ searchParams }: ProfilePageProps) {
-  const username = await getCurrentUsername();
+  const cookieStore = await cookies();
+  const username = getCurrentUsername(cookieStore);
   if (!username) redirect("/login");
 
-  const profile = await getProfile(username);
+  const [profile, devicePreferences] = await Promise.all([
+    getProfile(username),
+    getPushDevicePreferences(username, cookieStore.get(PUSH_DEVICE_COOKIE)?.value),
+  ]);
   if (!profile) redirect("/login");
+  const publicKey = process.env.CRON_SECRET ? getPushConfig()?.publicKey ?? null : null;
 
   const query = await searchParams;
   const savedSection = query.saved; // "payment" | "password" | undefined
@@ -31,7 +36,7 @@ export default async function ProfilePage({ searchParams }: ProfilePageProps) {
   async function updatePaymentAction(formData: FormData) {
     "use server";
 
-    const u = await getCurrentUsername();
+    const u = getCurrentUsername(await cookies());
     if (!u) throw new Error("Unauthorized");
 
     const paymentName = String(formData.get("payment_name") ?? "").trim();
@@ -45,7 +50,7 @@ export default async function ProfilePage({ searchParams }: ProfilePageProps) {
   async function updatePasswordAction(formData: FormData) {
     "use server";
 
-    const u = await getCurrentUsername();
+    const u = getCurrentUsername(await cookies());
     if (!u) throw new Error("Unauthorized");
 
     const currentPassword = String(formData.get("current_password") ?? "");
@@ -67,7 +72,7 @@ export default async function ProfilePage({ searchParams }: ProfilePageProps) {
       <header className="px-1 py-1">
         <p className="text-sm font-medium text-violet-700">Account</p>
         <h1 className="mt-1 text-2xl font-semibold tracking-tight text-slate-950 sm:text-3xl">Profile Settings</h1>
-        <p className="mt-1 text-sm text-slate-600">Kelola informasi akun, pembayaran, dan keamanan.</p>
+        <p className="mt-1 text-sm text-slate-600">Kelola akun, notifikasi, pembayaran, dan keamanan.</p>
       </header>
 
       {/* Success banners */}
@@ -100,6 +105,8 @@ export default async function ProfilePage({ searchParams }: ProfilePageProps) {
           </div>
         </div>
       </section>
+
+      <DeviceReminders publicKey={publicKey} initialPreferences={devicePreferences} />
 
       {/* Payment Information */}
       <section className="rounded-3xl border border-white/70 bg-white/55 p-4 shadow-[0_18px_50px_rgba(76,65,120,0.10)] backdrop-blur-xl sm:p-6">

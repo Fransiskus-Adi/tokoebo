@@ -6,6 +6,7 @@ import { buttonVariants } from "@/components/ui/button";
 import { InvoiceAutoPrint } from "@/components/invoice-auto-print";
 import { getTransactionById } from "@/lib/store";
 import { AUTH_COOKIE_NAME, decodeTokenPayload } from "@/lib/auth";
+import { transactionCurrency as currency } from "@/lib/transaction-money";
 import { getProfile } from "@/modules/profile/controller";
 
 export const dynamic = "force-dynamic";
@@ -14,12 +15,6 @@ type InvoicePageProps = {
   params: Promise<{ id: string }>;
   searchParams: Promise<{ mode?: string }>;
 };
-
-const currency = new Intl.NumberFormat("id-ID", {
-  style: "currency",
-  currency: "IDR",
-  maximumFractionDigits: 0,
-});
 
 export default async function TransactionInvoicePage({ params, searchParams }: InvoicePageProps) {
   const { id } = await params;
@@ -103,10 +98,18 @@ export default async function TransactionInvoicePage({ params, searchParams }: I
             <span className="font-semibold text-zinc-900">Total</span>
             <span className="font-semibold text-zinc-900">{currency.format(transaction.amount)}</span>
           </div>
+          <div className="flex items-center justify-between">
+            <span className="text-zinc-600">Amount Received</span>
+            <span className="font-medium text-zinc-900">{currency.format(transaction.amount_paid)}</span>
+          </div>
+          <div className="flex items-center justify-between text-base">
+            <span className="font-semibold text-zinc-900">Balance Due</span>
+            <span className="font-semibold text-zinc-900">{currency.format(transaction.balance_due)}</span>
+          </div>
         </div>
 
         {/* Payment Information */}
-        {profile?.payment_name && profile?.payment_bank && profile?.payment_account_no && (
+        {Number(transaction.balance_due) > 0 && profile?.payment_name && profile?.payment_bank && profile?.payment_account_no && (
           <div className="mt-6 rounded-lg border border-zinc-200 bg-zinc-50 p-4 text-sm">
             <p className="mb-2 font-semibold text-zinc-700">Payment Information</p>
             <p className="text-zinc-800">{profile.payment_name}</p>

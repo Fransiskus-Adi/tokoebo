@@ -1,107 +1,192 @@
 import { db } from "@/lib/db";
-import { buildId, ensureSchema, type TransactionRow } from "@/lib/store.shared";
+import {
+  ensureSchema,
+  type CreateTransactionInput,
+  type TransactionPricing,
+  type TransactionRow,
+  type TransactionWithPayments,
+} from "@/lib/store.shared";
+import type { TransactionDraft } from "@/lib/transaction-draft";
+
+const paidAmount = `coalesce((
+  select sum(amount) from transaction_payments where transaction_id = t.id
+), 0)`;
+
+const transactionSummary = `
+  select t.id, t.customer_name, t.item_name, t.item_details, t.amount, t.delivery_fee,
+    t.delivery_status, t.due_date::text, t.scheduled_send_date::text, t.dispatched_at::text,
+    t.created_at::text, t.edit_version,
+    p.amount_paid, t.amount - p.amount_paid as balance_due,
+    case
+      when p.amount_paid = t.amount then 'Paid'
+      when p.amount_paid > 0 then 'Partially paid'
+      else 'Unpaid'
+    end as payment_status,
+    p.has_payments
+  from transactions t
+  cross join lateral (
+    select coalesce(sum(amount), 0) as amount_paid, count(*) > 0 as has_payments
+    from transaction_payments
+    where transaction_id = t.id
+  ) p
+`;
 
 export async function findAllTransactions() {
   await ensureSchema();
-  const result = await db.query<TransactionRow>(`
-    select id, customer_name, item_name, item_details, amount, delivery_fee, payment_status, delivery_status, due_date::text, created_at::text
-    from transactions
-    order by created_at desc
-  `);
+  const result = await db.query<TransactionRow>(`${transactionSummary} order by t.created_at desc`);
   return result.rows;
 }
 
+const transactionsWithPayments = `
+  select summary.*, coalesce((
+    select jsonb_agg(
+      jsonb_build_object('id', id, 'amount', amount, 'received_at', received_at)
+      order by received_at asc nulls first, id
+    )
+    from transaction_payments where transaction_id = summary.id
+  ), '[]'::jsonb) as payments
+  from (${transactionSummary}) summary
+`;
+
 export async function findTransactionById(id: string) {
   await ensureSchema();
-  const result = await db.query<TransactionRow>(
-    `
-      select id, customer_name, item_name, amount, delivery_fee, payment_status, delivery_status, due_date::text, created_at::text
-      , item_details
-      from transactions
-      where id = $1
-      limit 1
-    `,
-    [id],
-  );
+  const result = await db.query<TransactionWithPayments>(`${transactionsWithPayments} where summary.id = $1`, [id]);
   return result.rows[0] ?? null;
 }
 
-export async function insertTransaction(input: {
-  customerName: string;
-  itemName: string;
-  itemDetails: Array<{
-    product_id: string;
-    product_name: string;
-    quantity: number;
-    unit_price: number;
-    subtotal: number;
-  }>;
-  amount: number;
-  deliveryFee: number;
-  paymentStatus: "Paid" | "Unpaid";
-  deliveryStatus: "Pending" | "Delivered";
-  dueDate: string | null;
-}) {
+export async function findAllTransactionsWithPayments() {
   await ensureSchema();
-  const id = buildId("TRX");
+  const result = await db.query<TransactionWithPayments>(
+    `${transactionsWithPayments} order by summary.created_at::timestamptz desc, summary.id`,
+  );
+  return result.rows;
+}
+
+export async function insertTransaction(input: CreateTransactionInput) {
+  await ensureSchema();
   await db.query(
     `
-      insert into transactions (id, customer_name, item_name, item_details, amount, delivery_fee, payment_status, delivery_status, due_date)
-      values ($1, $2, $3, $4::jsonb, $5, $6, $7, $8, $9)
+      with sale as (
+        insert into transactions (
+          id, customer_name, item_name, item_details, amount, delivery_fee, due_date, scheduled_send_date, payment_status
+        )
+        values ($1, $2, $3, $4::jsonb, $5, $6, $7, $8, 'Unpaid')
+        on conflict (id) do nothing
+        returning id
+      )
+      insert into transaction_payments (transaction_id, id, amount)
+      select id, 'initial', $9::numeric from sale where $9::numeric > 0
     `,
     [
-      id,
+      input.id,
       input.customerName,
       input.itemName,
       JSON.stringify(input.itemDetails),
       input.amount,
       input.deliveryFee,
-      input.paymentStatus,
-      input.deliveryStatus,
       input.dueDate,
+      input.scheduledSendDate,
+      input.initialPayment,
     ],
   );
-  return id;
+  return input.id;
 }
 
 export async function removeTransactionById(id: string) {
   await ensureSchema();
-  const result = await db.query(
-    `
-      delete from transactions
-      where id = $1
-    `,
-    [id],
-  );
-  return (result.rowCount ?? 0) > 0;
+  return db.transaction(async (client) => {
+    await client.query("select id from transactions where id = $1 for update", [id]);
+    const result = await client.query(`
+      delete from transactions t
+      where t.id = $1
+        and t.delivery_status = 'Pending'
+        and not exists (select 1 from transaction_payments where transaction_id = t.id)
+    `, [id]);
+    return (result.rowCount ?? 0) > 0;
+  });
 }
 
-export async function updateTransactionStatusByIdRecord(id: string, paymentStatus: "Paid" | "Unpaid") {
-  await ensureSchema();
-  const result = await db.query(
-    `
-      update transactions
-      set payment_status = $2
-      where id = $1
-    `,
-    [id, paymentStatus],
-  );
-  return (result.rowCount ?? 0) > 0;
-}
-
-export async function updateTransactionDeliveryStatusByIdRecord(
+export async function updateTransactionRecord(
   id: string,
-  deliveryStatus: "Pending" | "Delivered",
+  version: number,
+  draft: Pick<TransactionDraft, "customerName" | "dueDate" | "scheduledSendDate">,
+  pricing: TransactionPricing | null,
+): Promise<"updated" | "missing" | "stale" | "below-paid"> {
+  await ensureSchema();
+  return db.transaction(async (client) => {
+    // Share the sale lock with repayments before checking the current paid amount.
+    const { rows: [sale] } = await client.query<{ edit_version: number }>(
+      "select edit_version from transactions where id = $1 for update",
+      [id],
+    );
+    if (!sale) return "missing";
+    if (sale.edit_version !== version) return "stale";
+
+    const result = await client.query(
+      `
+        update transactions t
+        set customer_name = $2, due_date = $3, scheduled_send_date = $4,
+          item_name = coalesce($5, t.item_name),
+          item_details = coalesce($6::jsonb, t.item_details),
+          amount = coalesce($7::numeric, t.amount),
+          delivery_fee = coalesce($8::numeric, t.delivery_fee),
+          edit_version = edit_version + 1
+        where t.id = $1 and ($7::numeric is null or $7::numeric >= ${paidAmount})
+      `,
+      [
+        id,
+        draft.customerName,
+        draft.dueDate,
+        draft.scheduledSendDate,
+        pricing?.itemName ?? null,
+        pricing ? JSON.stringify(pricing.itemDetails) : null,
+        pricing?.amount ?? null,
+        pricing?.deliveryFee ?? null,
+      ],
+    );
+    return result.rowCount ? "updated" : "below-paid";
+  });
+}
+
+export async function insertTransactionPayment(id: string, paymentId: string, amount: number) {
+  await ensureSchema();
+  return db.transaction(async (client) => {
+    // Lock the sale before reading its balance so competing payments serialize.
+    const sale = await client.query("select id from transactions where id = $1 for update", [id]);
+    if (!sale.rowCount) return "missing";
+
+    const duplicate = await client.query<{ matches: boolean }>(
+      "select amount = $3::numeric as matches from transaction_payments where transaction_id = $1 and id = $2",
+      [id, paymentId, amount],
+    );
+    if (duplicate.rows[0]) return duplicate.rows[0].matches ? "recorded" : "already-used";
+
+    const result = await client.query(
+      `
+        insert into transaction_payments (transaction_id, id, amount)
+        select t.id, $2, $3::numeric
+        from transactions t
+        where t.id = $1 and $3::numeric <= t.amount - ${paidAmount}
+      `,
+      [id, paymentId, amount],
+    );
+    return result.rowCount ? "recorded" : "exceeds-balance";
+  });
+}
+
+export async function advanceTransactionDeliveryRecord(
+  id: string,
+  nextStatus: "Sent" | "Delivered",
 ) {
   await ensureSchema();
   const result = await db.query(
     `
       update transactions
-      set delivery_status = $2
-      where id = $1
-        and payment_status = 'Paid'
+      set delivery_status = $2,
+        dispatched_at = case when $2 = 'Sent' then statement_timestamp() else dispatched_at end
+      where id = $1 and delivery_status = $3
     `,
-    [id, deliveryStatus],
+    [id, nextStatus, nextStatus === "Sent" ? "Pending" : "Sent"],
   );
   return (result.rowCount ?? 0) > 0;
 }

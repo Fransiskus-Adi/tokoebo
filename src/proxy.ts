@@ -37,7 +37,7 @@ export async function proxy(request: NextRequest) {
     return NextResponse.next();
   }
 
-  if (pathname.startsWith("/api/auth/")) {
+  if (pathname.startsWith("/api/auth/") || pathname === "/api/reminders/dispatch" || pathname === "/api/reminders/device") {
     return NextResponse.next();
   }
 

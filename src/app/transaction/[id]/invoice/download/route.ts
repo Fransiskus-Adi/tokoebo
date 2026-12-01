@@ -3,18 +3,13 @@ import path from "path";
 import { PDFDocument, StandardFonts, rgb } from "pdf-lib";
 import { NextResponse } from "next/server";
 import { getTransactionById } from "@/lib/store";
+import { transactionCurrency as currency } from "@/lib/transaction-money";
 
 export const runtime = "nodejs";
 
 type RouteProps = {
   params: Promise<{ id: string }>;
 };
-
-const currency = new Intl.NumberFormat("id-ID", {
-  style: "currency",
-  currency: "IDR",
-  maximumFractionDigits: 0,
-});
 
 function parseItems(raw: string) {
   if (!raw.trim()) return [];
@@ -57,7 +52,7 @@ export async function GET(_: Request, { params }: RouteProps) {
   }
 
   const pdfDoc = await PDFDocument.create();
-  const page = pdfDoc.addPage([595.28, 841.89]); // A4
+  let page = pdfDoc.addPage([595.28, 841.89]); // A4
   const font = await pdfDoc.embedFont(StandardFonts.Helvetica);
   const bold = await pdfDoc.embedFont(StandardFonts.HelveticaBold);
 
@@ -80,6 +75,12 @@ export async function GET(_: Request, { params }: RouteProps) {
   const pageRight = 547;
   let y = 730;
   const x = 48;
+
+  function continueOnNewPage() {
+    page = pdfDoc.addPage([595.28, 841.89]);
+    page.drawText(`Invoice No. ${id}`, { x, y: 755, size: 14, font: bold });
+    y = 725;
+  }
 
   try {
     const logoPath = path.join(process.cwd(), "public", "logo.png");
@@ -149,6 +150,7 @@ export async function GET(_: Request, { params }: RouteProps) {
   page.drawLine({ start: { x, y }, end: { x: pageRight, y }, thickness: 1, color: lineColor });
 
   const drawItemRow = (desc: string, rate: number, qty: number, amount: number) => {
+    if (y < 100) continueOnNewPage();
     y -= 26;
     page.drawText(desc, { x, y, size: 12, font });
     page.drawText(currency.format(rate), { x: 315, y, size: 12, font });
@@ -176,10 +178,12 @@ export async function GET(_: Request, { params }: RouteProps) {
     });
   }
 
-  y -= 34;
+  const footerTop = 160;
+  if (y < footerTop + 135) continueOnNewPage();
+  y -= 26;
   drawRightText({ page, text: "Subtotal", rightX: 430, y, size: 12, font: bold, color: black });
   drawRightText({ page, text: currency.format(subtotal), rightX: pageRight - 12, y, size: 12, font, color: black });
-  y -= 32;
+  y -= 22;
   drawRightText({ page, text: "Delivery Fee", rightX: 430, y, size: 12, font: bold, color: black });
   drawRightText({
     page,
@@ -190,9 +194,9 @@ export async function GET(_: Request, { params }: RouteProps) {
     font,
     color: black,
   });
-  y -= 18;
+  y -= 14;
   page.drawLine({ start: { x: 350, y }, end: { x: pageRight, y }, thickness: 1, color: lineColor });
-  y -= 30;
+  y -= 23;
   drawRightText({ page, text: "Total", rightX: 430, y, size: 16, font: bold, color: black });
   drawRightText({
     page,
@@ -204,12 +208,19 @@ export async function GET(_: Request, { params }: RouteProps) {
     color: black,
   });
 
-  const footerTop = 160;
+  y -= 20;
+  drawRightText({ page, text: "Amount Received", rightX: 430, y, size: 12, font: bold, color: black });
+  drawRightText({ page, text: currency.format(transaction.amount_paid), rightX: pageRight - 12, y, size: 12, font, color: black });
+  y -= 20;
+  drawRightText({ page, text: "Balance Due", rightX: 430, y, size: 12, font: bold, color: black });
+  drawRightText({ page, text: currency.format(transaction.balance_due), rightX: pageRight - 12, y, size: 12, font: bold, color: black });
 
-  page.drawText("Payment Information", { x, y: footerTop + 8, size: 13, font: bold });
-  page.drawText("Brigitta Agrari", { x, y: footerTop - 18, size: 12, font });
-  page.drawText("Bank: BCA", { x, y: footerTop - 40, size: 12, font });
-  page.drawText("Account No: 7180329891", { x, y: footerTop - 62, size: 12, font });
+  if (Number(transaction.balance_due) > 0) {
+    page.drawText("Payment Information", { x, y: footerTop + 8, size: 13, font: bold });
+    page.drawText("Brigitta Agrari", { x, y: footerTop - 18, size: 12, font });
+    page.drawText("Bank: BCA", { x, y: footerTop - 40, size: 12, font });
+    page.drawText("Account No: 7180329891", { x, y: footerTop - 62, size: 12, font });
+  }
 
   page.drawLine({
     start: { x, y: 52 },

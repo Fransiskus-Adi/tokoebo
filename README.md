@@ -40,6 +40,50 @@ Notes:
   - `npm run db:user:create:dev -- <username> <password>`
   - `npm run db:user:create:prod -- <username> <password>`
 
+## Transaction payment rollout
+
+Back up the transaction database and replace the previous app version before
+staff resume entering transactions. On the first database-backed request,
+the app creates the payment table and records an opening payment for each
+previously paid transaction. Opening payments have no receipt date. The
+migration can run again without duplicating a payment.
+
+After deployment, compare transaction counts, received totals, and outstanding
+balances against the backup. If you need to roll back after staff record new
+payments, preserve the new transaction and payment records for reconciliation
+before reopening the previous app version.
+
+## Device reminders
+
+The dashboard uses the Jakarta calendar to show dispatch and payment
+reminders. Balances with no payment due date appear on the dashboard.
+Under **Profile → Pengaturan notifikasi**, staff can enable
+notifications and choose delivery, payment, or both types of reminder for
+each device. **Kirim notifikasi uji** checks how an alert appears on that
+device. The daily push summary contains counts and opens the dashboard when
+tapped.
+
+Generate a persistent VAPID key pair with `npx web-push generate-vapid-keys`.
+Configure the following environment variables on the HTTPS deployment:
+
+| Variable | Value |
+| --- | --- |
+| `VAPID_PUBLIC_KEY` | The generated public key |
+| `VAPID_PRIVATE_KEY` | The generated private key, stored as a secret |
+| `VAPID_SUBJECT` | A contact URI such as `mailto:admin@example.com` |
+| `CRON_SECRET` | A strong secret used by the reminder scheduler |
+
+`vercel.json` schedules the production reminder run daily at 08:00 Jakarta
+time. Vercel supplies `CRON_SECRET` as the bearer token. For self-hosting,
+schedule an HTTPS GET to `/api/reminders/dispatch` at 01:00 UTC with the
+header `Authorization: Bearer <CRON_SECRET>`. A retry on the same Jakarta
+day skips devices that already received the summary. A `503` from the route
+indicates missing configuration or a delivery failure.
+
+On iPhone and iPad, add the app to the Home Screen and enable notifications
+from the installed app. On supported devices, the browser can display the
+summary while the app is closed.
+
 ## Getting Started
 
 First, run the development server:

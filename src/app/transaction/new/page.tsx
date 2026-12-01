@@ -1,76 +1,58 @@
+import { randomUUID } from "node:crypto";
+import { revalidatePath } from "next/cache";
+import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
-import { TransactionCreateForm } from "@/components/transaction-create-form";
-import { createTransaction, getProductsByIds, listProducts } from "@/lib/store";
+import { TransactionForm } from "@/components/transaction-form";
+import { AUTH_COOKIE_NAME, verifyAuthToken } from "@/lib/auth";
+import { createTransaction, listProducts } from "@/lib/store";
+import { readMoneyInCents } from "@/lib/transaction-money";
+import { priceTransactionItems } from "@/modules/transaction/service";
+import { readTransactionDraft } from "../form-data";
 
 export const dynamic = "force-dynamic";
 
-async function createTransactionAction(formData: FormData) {
-  "use server";
+async function createTransactionAction(id: string, formData: FormData) {
+  const token = (await cookies()).get(AUTH_COOKIE_NAME)?.value;
+  if (!token || !verifyAuthToken(token)) redirect("/login?next=/transaction/new");
 
-  const customerName = String(formData.get("customerName") ?? "").trim();
-  const productIds = formData.getAll("productIds").map((value) => String(value));
-  const quantities = formData.getAll("quantities").map((value) => Number(value));
-  const deliveryFee = Number(formData.get("deliveryFee") ?? 0);
-  const paymentStatus = String(formData.get("paymentStatus") ?? "Unpaid") as "Paid" | "Unpaid";
-  const deliveryStatus = String(formData.get("deliveryStatus") ?? "Pending") as "Pending" | "Delivered";
-  const dueDate = String(formData.get("dueDate") ?? "").trim() || null;
+  const draft = readTransactionDraft(formData);
+  if (typeof draft === "string") return draft;
 
-  if (
-    !customerName ||
-    productIds.length === 0 ||
-    productIds.length !== quantities.length ||
-    Number.isNaN(deliveryFee) ||
-    deliveryFee < 0 ||
-    quantities.some((qty) => Number.isNaN(qty) || qty <= 0)
-  ) {
-    throw new Error("Invalid transaction data.");
+  const paymentMode = formData.get("paymentMode");
+  if (paymentMode !== "none" && paymentMode !== "deposit" && paymentMode !== "full") {
+    return "Check the payment option.";
   }
 
-  const selectedProducts = await getProductsByIds(productIds);
-  if (selectedProducts.length === 0) {
-    throw new Error("No valid products selected.");
+  const pricing = await priceTransactionItems(draft);
+  if (typeof pricing === "string") return pricing;
+
+  const totalInCents = Math.round(pricing.amount * 100);
+  const deposit = paymentMode === "deposit" ? readMoneyInCents(formData.get("initialPayment")) : 0;
+  if (paymentMode === "deposit" && (deposit === null || deposit <= 0 || deposit >= totalInCents)) {
+    return "Enter a down payment greater than zero and below the transaction total.";
   }
-
-  const quantityByProductId = new Map<string, number>();
-  productIds.forEach((productId, index) => {
-    quantityByProductId.set(productId, quantities[index] ?? 1);
-  });
-
-  const subtotal = selectedProducts.reduce((sum, product) => {
-    const qty = quantityByProductId.get(product.id) ?? 1;
-    return sum + Number(product.price) * qty;
-  }, 0);
-  const amount = subtotal + deliveryFee;
-  const itemDetails = selectedProducts.map((product) => {
-    const quantity = quantityByProductId.get(product.id) ?? 1;
-    const unitPrice = Number(product.price);
-    return {
-      product_id: product.id,
-      product_name: product.name,
-      quantity,
-      unit_price: unitPrice,
-      subtotal: unitPrice * quantity,
-    };
-  });
-  const itemName = selectedProducts
-    .map((product) => `${product.name} x${quantityByProductId.get(product.id) ?? 1}`)
-    .join(", ");
-
+  const initialPaymentInCents = paymentMode === "full" ? totalInCents : (deposit ?? 0);
   await createTransaction({
-    customerName,
-    itemName,
-    itemDetails,
-    amount,
-    deliveryFee,
-    paymentStatus,
-    deliveryStatus,
-    dueDate,
+    id,
+    customerName: draft.customerName,
+    dueDate: draft.dueDate,
+    scheduledSendDate: draft.scheduledSendDate,
+    ...pricing,
+    initialPayment: initialPaymentInCents / 100,
   });
+  revalidatePath("/");
+  revalidatePath("/transaction");
   redirect("/transaction");
 }
 
 export default async function NewTransactionPage() {
   const products = await listProducts();
+  const id = `TRX-${randomUUID()}`;
+
+  async function submit(_: string | null, formData: FormData) {
+    "use server";
+    return createTransactionAction(id, formData);
+  }
 
   return (
     <div className="relative isolate flex flex-col gap-5 overflow-hidden rounded-[2rem] border border-white/70 bg-[linear-gradient(135deg,#f5f1ff_0%,#f8f7ff_42%,#eef8fb_100%)] p-3 shadow-[0_24px_80px_rgba(73,61,112,0.12)] sm:p-5 xl:p-6">
@@ -83,13 +65,13 @@ export default async function NewTransactionPage() {
       </header>
 
       <section className="rounded-3xl border border-white/70 bg-white/55 p-4 shadow-[0_18px_50px_rgba(76,65,120,0.10)] backdrop-blur-xl sm:p-6">
-        <TransactionCreateForm
+        <TransactionForm
           products={products.map((product) => ({
             id: product.id,
             name: product.name,
             price: Number(product.price),
           }))}
-          onSubmit={createTransactionAction}
+          onSubmit={submit}
         />
       </section>
     </div>

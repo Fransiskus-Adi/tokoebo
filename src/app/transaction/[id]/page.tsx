@@ -1,6 +1,15 @@
+import { randomUUID } from "node:crypto";
+import { revalidatePath } from "next/cache";
+import { cookies } from "next/headers";
 import Link from "next/link";
-import { notFound } from "next/navigation";
-import { getTransactionById } from "@/lib/store";
+import { notFound, redirect } from "next/navigation";
+import { TransactionForm } from "@/components/transaction-form";
+import { TransactionDeliveryButton } from "@/components/transaction-delivery-button";
+import { TransactionPaymentForm } from "@/components/transaction-payment-form";
+import { AUTH_COOKIE_NAME, verifyAuthToken } from "@/lib/auth";
+import { editTransaction, getTransactionById, listProducts, recordTransactionPayment } from "@/lib/store";
+import { readMoneyInCents, transactionCurrency as currency } from "@/lib/transaction-money";
+import { readTransactionDraft } from "../form-data";
 
 export const dynamic = "force-dynamic";
 
@@ -8,10 +17,10 @@ type TransactionDetailPageProps = {
   params: Promise<{ id: string }>;
 };
 
-const currency = new Intl.NumberFormat("id-ID", {
-  style: "currency",
-  currency: "IDR",
-  maximumFractionDigits: 0,
+const jakartaDateTime = new Intl.DateTimeFormat("id-ID", {
+  dateStyle: "medium",
+  timeStyle: "short",
+  timeZone: "Asia/Jakarta",
 });
 
 export default async function TransactionDetailPage({ params }: TransactionDetailPageProps) {
@@ -19,8 +28,68 @@ export default async function TransactionDetailPage({ params }: TransactionDetai
   const transaction = await getTransactionById(id);
 
   if (!transaction) notFound();
-  const items = transaction.item_details ?? [];
-  const subtotal = Math.max(0, Number(transaction.amount) - Number(transaction.delivery_fee));
+  const originalItems = transaction.item_details ?? [];
+  const catalog = originalItems.length > 0 ? await listProducts() : [];
+  const products = new Map(catalog.map((product) => [
+    product.id,
+    { id: product.id, name: product.name, price: Number(product.price), archived: false },
+  ]));
+  for (const item of originalItems) {
+    products.set(item.product_id, {
+      id: item.product_id,
+      name: item.product_name,
+      price: Number(item.unit_price),
+      archived: !products.has(item.product_id),
+    });
+  }
+
+  const paymentId = randomUUID();
+  const detailPath = `/transaction/${encodeURIComponent(id)}`;
+  const version = transaction.edit_version;
+
+  async function saveChanges(_: string | null, formData: FormData) {
+    "use server";
+
+    const token = (await cookies()).get(AUTH_COOKIE_NAME)?.value;
+    if (!token || !verifyAuthToken(token)) redirect(`/login?next=${encodeURIComponent(detailPath)}`);
+
+    const draft = readTransactionDraft(formData);
+    if (typeof draft === "string") return draft;
+
+    const result = await editTransaction(id, version, draft);
+    if (result.status === "invalid") return result.message;
+    if (result.status === "missing") notFound();
+    if (result.status === "stale") return "This transaction changed after you opened it. Reload and review the latest details before saving again.";
+    if (result.status === "below-paid") return "The new total is below the amount already received. Check recorded payments before changing the total.";
+    if (result.status === "unchanged") return null;
+
+    revalidatePath("/");
+    revalidatePath("/transaction");
+    revalidatePath(detailPath);
+    revalidatePath(`${detailPath}/invoice`);
+    redirect(detailPath);
+  }
+
+  async function recordPayment(_: string | null, formData: FormData) {
+    "use server";
+
+    const token = (await cookies()).get(AUTH_COOKIE_NAME)?.value;
+    if (!token || !verifyAuthToken(token)) redirect(`/login?next=${encodeURIComponent(detailPath)}`);
+
+    const amount = readMoneyInCents(formData.get("amount"));
+    if (amount === null || amount <= 0) return "Enter a payment amount greater than zero.";
+
+    const result = await recordTransactionPayment(id, paymentId, amount / 100);
+    if (result === "missing") notFound();
+    if (result === "exceeds-balance") return "The payment exceeds the current balance. Reload to check the latest balance.";
+    if (result === "already-used") return "A payment from this form was already recorded. Reload before recording another.";
+
+    revalidatePath("/");
+    revalidatePath("/transaction");
+    revalidatePath(detailPath);
+    revalidatePath(`${detailPath}/invoice`);
+    redirect(`${detailPath}#payments`);
+  }
 
   return (
     <div className="relative isolate flex flex-col gap-5 overflow-hidden rounded-[2rem] border border-white/70 bg-[linear-gradient(135deg,#f5f1ff_0%,#f8f7ff_42%,#eef8fb_100%)] p-3 shadow-[0_24px_80px_rgba(73,61,112,0.12)] sm:p-5 xl:p-6">
@@ -32,79 +101,78 @@ export default async function TransactionDetailPage({ params }: TransactionDetai
         <p className="mt-1 text-sm text-slate-600">Rincian pelanggan, pembayaran, dan pengiriman.</p>
       </header>
 
-      <section className="grid gap-4 rounded-3xl border border-white/70 bg-white/55 p-4 shadow-[0_18px_50px_rgba(76,65,120,0.10)] backdrop-blur-xl sm:grid-cols-2 sm:p-6">
-        <div>
-          <p className="text-xs uppercase tracking-wide text-zinc-500">Customer</p>
-          <p className="mt-1 font-medium text-zinc-900">{transaction.customer_name}</p>
+      <section id="transaction-details" className="scroll-mt-5 rounded-3xl border border-white/70 bg-white/55 p-4 shadow-[0_18px_50px_rgba(76,65,120,0.10)] backdrop-blur-xl sm:p-6">
+        <div className="mb-5 flex flex-wrap gap-x-8 gap-y-3">
+          <div>
+            <p className="text-xs uppercase tracking-wide text-zinc-500">Payment Status</p>
+            <p className={`mt-1 inline-flex rounded-full px-2.5 py-1 text-xs font-semibold ${transaction.payment_status === "Paid" ? "bg-emerald-100 text-emerald-700" : "bg-amber-100 text-amber-700"}`}>{transaction.payment_status}</p>
+          </div>
+          <div>
+            <p className="text-xs uppercase tracking-wide text-zinc-500">Delivery Status</p>
+            <p className={`mt-1 inline-flex rounded-full px-2.5 py-1 text-xs font-semibold ${transaction.delivery_status === "Pending" ? "bg-slate-100 text-slate-700" : "bg-sky-100 text-sky-700"}`}>{transaction.delivery_status}</p>
+          </div>
+          {transaction.dispatched_at && (
+            <div>
+              <p className="text-xs uppercase tracking-wide text-zinc-500">Package Sent</p>
+              <time className="mt-1 block text-sm text-zinc-900" dateTime={new Date(transaction.dispatched_at).toISOString()}>
+                {jakartaDateTime.format(new Date(transaction.dispatched_at))}
+              </time>
+            </div>
+          )}
+          <TransactionDeliveryButton id={id} status={transaction.delivery_status} />
         </div>
-        <div>
-          <p className="text-xs uppercase tracking-wide text-zinc-500">Item Bought</p>
-          <p className="mt-1 font-medium text-zinc-900">{transaction.item_name || "-"}</p>
-        </div>
-        <div>
-          <p className="text-xs uppercase tracking-wide text-zinc-500">Payment Status</p>
-          <p className={`mt-1 inline-flex rounded-full px-2.5 py-1 text-xs font-semibold ${transaction.payment_status === "Paid" ? "bg-emerald-100 text-emerald-700" : "bg-amber-100 text-amber-700"}`}>{transaction.payment_status}</p>
-        </div>
-        <div>
-          <p className="text-xs uppercase tracking-wide text-zinc-500">Delivery Status</p>
-          <p className={`mt-1 inline-flex rounded-full px-2.5 py-1 text-xs font-semibold ${transaction.delivery_status === "Delivered" ? "bg-sky-100 text-sky-700" : "bg-slate-100 text-slate-700"}`}>{transaction.delivery_status}</p>
-        </div>
-        <div>
-          <p className="text-xs uppercase tracking-wide text-zinc-500">Amount</p>
-          <p className="mt-1 font-medium text-zinc-900">{currency.format(transaction.amount)}</p>
-        </div>
-        <div>
-          <p className="text-xs uppercase tracking-wide text-zinc-500">Delivery Fee</p>
-          <p className="mt-1 font-medium text-zinc-900">{currency.format(transaction.delivery_fee)}</p>
-        </div>
-        <div>
-          <p className="text-xs uppercase tracking-wide text-zinc-500">Due Date</p>
-          <p className="mt-1 font-medium text-zinc-900">{transaction.due_date ?? "-"}</p>
-        </div>
+        <TransactionForm
+          key={id + ":" + version}
+          products={[...products.values()]}
+          onSubmit={saveChanges}
+          edit={{
+            customerName: transaction.customer_name,
+            dueDate: transaction.due_date,
+            scheduledSendDate: transaction.scheduled_send_date,
+            deliveryFee: Number(transaction.delivery_fee),
+            items: originalItems.map(({ product_id, quantity }) => ({ productId: product_id, quantity })),
+            amount: Number(transaction.amount),
+            amountPaid: Number(transaction.amount_paid),
+            itemSummary: transaction.item_name,
+          }}
+        />
       </section>
 
-      <section className="rounded-3xl border border-white/70 bg-white/55 p-4 shadow-[0_18px_50px_rgba(76,65,120,0.10)] backdrop-blur-xl sm:p-6">
-        <h2 className="mb-4 text-lg font-semibold text-slate-950">Product Subtotal</h2>
-        {items.length === 0 ? (
-          <p className="text-sm text-zinc-500">No product detail found for this transaction.</p>
+      <section id="payments" className="rounded-3xl border border-white/70 bg-white/55 p-4 shadow-[0_18px_50px_rgba(76,65,120,0.10)] backdrop-blur-xl sm:p-6">
+        <h2 className="text-lg font-semibold text-slate-950">Payments</h2>
+        <dl className="mt-3 flex flex-wrap gap-x-8 gap-y-2 text-sm">
+          <div>
+            <dt className="text-zinc-600">Amount received</dt>
+            <dd className="font-semibold text-zinc-900">{currency.format(transaction.amount_paid)}</dd>
+          </div>
+          <div>
+            <dt className="text-zinc-600">Balance due</dt>
+            <dd className="font-semibold text-zinc-900">{currency.format(transaction.balance_due)}</dd>
+          </div>
+        </dl>
+        {transaction.payments.length === 0 ? (
+          <p className="mt-4 text-sm text-zinc-500">No payments recorded.</p>
         ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-sm">
-              <thead>
-                <tr className="border-b border-violet-100 text-slate-500">
-                  <th className="px-2 py-2 font-medium">Product</th>
-                  <th className="px-2 py-2 font-medium">Qty</th>
-                  <th className="px-2 py-2 font-medium">Unit Price</th>
-                  <th className="px-2 py-2 font-medium">Subtotal</th>
-                </tr>
-              </thead>
-              <tbody>
-                {items.map((item, idx) => (
-                  <tr key={`${item.product_id}-${idx}`} className="border-b border-white/80 last:border-0">
-                    <td className="px-2 py-3 text-zinc-800">{item.product_name}</td>
-                    <td className="px-2 py-3 text-zinc-700">{item.quantity}</td>
-                    <td className="px-2 py-3 text-zinc-700">{currency.format(item.unit_price)}</td>
-                    <td className="px-2 py-3 font-medium text-zinc-900">{currency.format(item.subtotal)}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+          <ul aria-label="Payment history" className="mt-4 max-w-sm divide-y divide-violet-100 text-sm">
+            {transaction.payments.map((payment) => (
+              <li key={payment.id} className="flex justify-between gap-3 py-2">
+                <span className="text-zinc-600">
+                  {payment.received_at
+                    ? <time dateTime={payment.received_at}>{jakartaDateTime.format(new Date(payment.received_at))}</time>
+                    : "Migrated payment · date unknown"}
+                </span>
+                <span className="font-medium text-zinc-900">{currency.format(payment.amount)}</span>
+              </li>
+            ))}
+          </ul>
         )}
-        <div className="mt-4 grid max-w-sm gap-2 text-sm">
-          <div className="flex items-center justify-between">
-            <span className="text-zinc-600">Subtotal</span>
-            <span className="font-medium text-zinc-900">{currency.format(subtotal)}</span>
-          </div>
-          <div className="flex items-center justify-between">
-            <span className="text-zinc-600">Delivery Fee</span>
-            <span className="font-medium text-zinc-900">{currency.format(transaction.delivery_fee)}</span>
-          </div>
-          <div className="flex items-center justify-between border-t border-violet-100 pt-2">
-            <span className="font-semibold text-zinc-900">Total</span>
-            <span className="font-semibold text-zinc-900">{currency.format(transaction.amount)}</span>
-          </div>
-        </div>
+        {Number(transaction.balance_due) > 0 && (
+          <TransactionPaymentForm
+            key={`${id}:${transaction.payments.length}:${transaction.balance_due}`}
+            balanceDue={Number(transaction.balance_due)}
+            recordPayment={recordPayment}
+          />
+        )}
       </section>
 
       <div className="flex flex-wrap gap-3">
