@@ -8,6 +8,7 @@ import { createTransaction, listProducts } from "@/lib/store";
 import { readMoneyInCents } from "@/lib/transaction-money";
 import { priceTransactionItems } from "@/modules/transaction/service";
 import { readTransactionDraft } from "../form-data";
+import { importOrder } from "./order-import-action";
 
 export const dynamic = "force-dynamic";
 
@@ -72,6 +73,7 @@ export default async function NewTransactionPage() {
             price: Number(product.price),
           }))}
           onSubmit={submit}
+          importOrderAction={process.env.GROQ_API_KEY?.trim() ? importOrder : undefined}
         />
       </section>
     </div>

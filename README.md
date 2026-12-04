@@ -84,6 +84,26 @@ On iPhone and iPad, add the app to the Home Screen and enable notifications
 from the installed app. On supported devices, the browser can display the
 summary while the app is closed.
 
+## Import orders with Groq
+
+Set the server-side `GROQ_API_KEY` in the environment where you want to enable
+the feature. In **Add Transaction**, open **Import order**. Paste an Indonesian
+or English order message, or upload one JPEG, PNG, or WebP screenshot or photo
+up to 3 MB. Select **Read order** or **Read image**. Review the product matches
+and quantities, then apply the draft and save the transaction. Tokoebo uses
+catalog pricing. Enter fees, due dates, and payments in the transaction form.
+
+Tokoebo sends the selected message or image to Groq for extraction and keeps
+the source out of the transaction record. Remove or crop out unnecessary
+customer details before submitting. The database records a per-user cooldown
+to allow one request every 15 seconds
+across app instances.
+
+For the pilot, compare manual and assisted entry on 20–30 anonymized orders
+and track the time to save a correct order, order-line corrections, and Groq
+usage per saved order. The proposed rollout target is a 30% reduction in median
+entry time with no increase in saved-order errors.
+
 ## Getting Started
 
 First, run the development server:

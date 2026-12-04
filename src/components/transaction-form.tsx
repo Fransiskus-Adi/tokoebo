@@ -2,7 +2,9 @@
 
 import Link from "next/link";
 import { Fragment, useActionState, useMemo, useState } from "react";
+import { OrderImportForm } from "@/components/order-import-form";
 import { Button } from "@/components/ui/button";
+import type { OrderImportResult } from "@/lib/order-import";
 import { sameTransactionItems, type TransactionDraft } from "@/lib/transaction-draft";
 import { transactionCurrency as currency } from "@/lib/transaction-money";
 
@@ -21,10 +23,11 @@ type ProductOption = {
 type TransactionFormProps = {
   products: ProductOption[];
   onSubmit: (previousState: string | null, formData: FormData) => Promise<string | null>;
+  importOrderAction?: (source: FormData) => Promise<OrderImportResult>;
   edit?: TransactionDraft & { amount: number; amountPaid: number; itemSummary: string };
 };
 
-export function TransactionForm({ products, onSubmit, edit }: TransactionFormProps) {
+export function TransactionForm({ products, onSubmit, importOrderAction, edit }: TransactionFormProps) {
   const [error, submit, pending] = useActionState(onSubmit, null);
   const [customerName, setCustomerName] = useState(edit?.customerName ?? "");
   const [dueDate, setDueDate] = useState(edit?.dueDate ?? "");
@@ -55,6 +58,20 @@ export function TransactionForm({ products, onSubmit, edit }: TransactionFormPro
   const initialPayment = edit?.amountPaid ?? (paymentMode === "full" ? grandTotal : paymentMode === "deposit" ? Number(deposit) : 0);
 
   return (
+    <>
+      {!edit && importOrderAction && products.length > 0 && (
+        <OrderImportForm
+          products={products.filter((product) => !product.archived)}
+          importOrderAction={importOrderAction}
+          hasExistingItems={items.length > 0}
+          saving={pending}
+          onApply={(draft) => {
+            if (draft.customerName !== null) setCustomerName(draft.customerName);
+            if (draft.scheduledSendDate !== null) setScheduledSendDate(draft.scheduledSendDate);
+            setItems(draft.items);
+          }}
+        />
+      )}
     <form action={submit} className="grid gap-4 sm:grid-cols-2">
       <label className="flex flex-col gap-2 sm:col-span-2">
         <span className="text-sm font-semibold text-slate-700">Customer Name</span>
@@ -370,5 +387,6 @@ export function TransactionForm({ products, onSubmit, edit }: TransactionFormPro
         )}
       </div>
     </form>
+    </>
   );
 }

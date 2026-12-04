@@ -1,16 +1,8 @@
 import type { TransactionRow } from "@/lib/store.shared";
-
-const jakartaCalendar = new Intl.DateTimeFormat("en-US", {
-  timeZone: "Asia/Jakarta",
-  year: "numeric",
-  month: "2-digit",
-  day: "2-digit",
-});
+import { jakartaCalendarDate } from "@/lib/transaction-dates";
 
 export function getTransactionReminders(transactions: TransactionRow[], now = new Date()) {
-  const parts = jakartaCalendar.formatToParts(now);
-  const datePart = (type: Intl.DateTimeFormatPartTypes) => parts.find((part) => part.type === type)?.value;
-  const today = `${datePart("year")}-${datePart("month")}-${datePart("day")}`;
+  const today = jakartaCalendarDate(now);
   const dispatch = [];
   const payment = [];
   const undatedPayments = [];

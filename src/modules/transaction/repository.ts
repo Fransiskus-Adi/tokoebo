@@ -9,6 +9,21 @@ import {
 } from "@/lib/store.shared";
 import type { TransactionDraft } from "@/lib/transaction-draft";
 
+export async function reserveOrderImport(username: string) {
+  await ensureSchema();
+  const result = await db.query(
+    `
+      insert into order_import_cooldowns (username, next_request_at)
+      values ($1, now() + interval '15 seconds')
+      on conflict (username) do update set next_request_at = excluded.next_request_at
+      where order_import_cooldowns.next_request_at <= now()
+      returning username
+    `,
+    [username],
+  );
+  return result.rowCount === 1;
+}
+
 const paidAmount = `coalesce((
   select sum(amount) from transaction_payments where transaction_id = t.id
 ), 0)`;

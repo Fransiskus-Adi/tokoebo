@@ -163,6 +163,12 @@ function initializeSchema() {
     );
     alter table transaction_payments enable row level security;
 
+    create table if not exists order_import_cooldowns (
+      username text primary key,
+      next_request_at timestamptz not null
+    );
+    alter table order_import_cooldowns enable row level security;
+
     create table if not exists push_subscriptions (
       device_id text primary key,
       username text not null,
